@@ -547,6 +547,8 @@ def normalize_name(name):
     # Strip parenthetical parts, e.g. "Andrew Ng (吴恩达)" -> "andrew ng"
     name = re.sub(r'\(.*?\)', '', name)
     name = name.split('/')[0] # handle split names if any
+    # Replace underscores (from file naming) with spaces
+    name = name.replace('_', ' ')
     return name.strip().lower()
 
 def load_reviews():
@@ -554,7 +556,7 @@ def load_reviews():
     reviews_dir = "output/reviews"
     if os.path.exists(reviews_dir) and os.path.isdir(reviews_dir):
         for filename in os.listdir(reviews_dir):
-            if filename.endswith(".md"):
+            if filename.endswith(".md") and "_cross" not in filename and "_final" not in filename:
                 expert_name_from_file = filename[:-3] # remove .md
                 filepath = os.path.join(reviews_dir, filename)
                 with open(filepath, "r", encoding="utf-8") as f:
@@ -630,10 +632,44 @@ def load_final_verdicts():
                 fpath = os.path.join(reviews_dir, fname)
                 with open(fpath, "r", encoding="utf-8") as f:
                     content = f.read()
-                v_match = re.search(r'(?:Final Verdict|终审结论|Verdict)\s*\**:\s*(Accept|Accept with minor revisions|Major revision required|Reject)', content, re.IGNORECASE)
-                verdict = v_match.group(1).strip() if v_match else None
+                # Parse verdict by finding header line then reading next non-empty line
+                lines = content.split('\n')
+                verdict = None
+                for i, line in enumerate(lines):
+                    stripped = line.strip().lower()
+                    # Only match ### headers (not ## document titles)
+                    if stripped.startswith('###') and ('final verdict' in stripped or '最终裁决' in stripped or '终审结论' in stripped):
+                        # Look forward for next non-empty, non-header lines (skip blank lines)
+                        candidate_lines = []
+                        for j in range(i + 1, min(i + 8, len(lines))):
+                            nl = lines[j].strip()
+                            if nl and not nl.startswith('#'):
+                                candidate_lines.append(nl)
+                        # First try to find a standalone bold verdict line
+                        for cl in candidate_lines:
+                            cl_stripped = cl.strip('*').strip()
+                            if cl_stripped and any(kw in cl_stripped.lower() for kw in ['accept', 'minor revision', 'major revision', 'reject', '建议大修', '建议小修', '修改后录用', '建议接收', '有条件接收']):
+                                verdict = cl_stripped[:80]  # Take first 80 chars
+                                break
+                        # If no standalone line found, scan paragraphs for verdict signal
+                        if not verdict:
+                            for cl in candidate_lines:
+                                cl_lower = cl.lower()
+                                if 'accept with minor' in cl_lower or '修改后录用' in cl or '有条件接收' in cl:
+                                    verdict = 'Accept with minor revisions'
+                                    break
+                                elif 'major revision' in cl_lower or '建议大修' in cl:
+                                    verdict = 'Major revision required'
+                                    break
+                                elif '建议拒稿' in cl or 'reject' in cl_lower:
+                                    verdict = 'Reject'
+                                    break
+                                elif '建议接收' in cl or '直接接收' in cl or 'accept as-is' in cl_lower:
+                                    verdict = 'Accept'
+                                    break
+                        break
                 assessment = ""
-                assess_match = re.search(r'(?:Revision Assessment|修订评价)[^#]*', content)
+                assess_match = re.search(r'###\s*(?:Revision Assessment|修订评价)\s*\n(.*?)(?=\n###|\n---|\Z)', content, re.DOTALL)
                 if assess_match:
                     assessment = assess_match.group(0).strip()
                 verdicts[normalize_name(name)] = verdict
@@ -644,7 +680,18 @@ def load_final_verdicts():
 def generate_html(paper_title, date_str):
     loaded = load_reviews()
     final_verdicts, final_comments = load_final_verdicts()
-    
+
+    # Fallback: directly map final verdicts for experts with Chinese names
+    # where normalize_name may not match due to Chinese/English name differences
+    for key, name_candidates in [
+        ("zhi hua zhou", ["周志华", "zhi-hua zhou"]),
+        ("simon peyton jones", ["simon peyton jones"]),
+    ]:
+        if key in final_verdicts:
+            for alt in name_candidates:
+                if alt not in final_verdicts:
+                    final_verdicts[alt] = final_verdicts[key]
+
     compiled_reviews = []
     total_score = 0
     valid_scores_count = 0
@@ -661,6 +708,13 @@ def generate_html(paper_title, date_str):
             if key in norm_name or norm_name in key:
                 matched_key = key
                 break
+            # Also extract English name from parenthetical for Chinese-named experts
+            paren_match = re.search(r'\(([^)]+)\)', exp["name"])
+            if paren_match:
+                en_name = normalize_name(paren_match.group(1))
+                if key in en_name or en_name in key:
+                    matched_key = key
+                    break
                 
         if matched_key:
             custom_data = loaded[matched_key]
@@ -699,6 +753,37 @@ def generate_html(paper_title, date_str):
         # else: no review file for this expert, skip entirely
             
     avg_score = total_score / valid_scores_count if valid_scores_count > 0 else 0
+
+    # Compute initial verdict distribution
+    iv_counts = {"accept": 0, "minor": 0, "major": 0, "reject": 0, "unknown": 0}
+    for r in compiled_reviews:
+        iv = (r.get("verdict") or "").lower()
+        if "reject" in iv:
+            iv_counts["reject"] += 1
+        elif "major" in iv:
+            iv_counts["major"] += 1
+        elif "minor" in iv:
+            iv_counts["minor"] += 1
+        elif "accept" in iv:
+            iv_counts["accept"] += 1
+        else:
+            iv_counts["unknown"] += 1
+    iv_total = sum(iv_counts.values())
+    # Initial verdict display
+    iv_display_html = ""
+    if iv_total > 0:
+        iv_display_html = '<span style="font-size:1rem;display:flex;gap:0.8rem;flex-wrap:wrap">'
+        if iv_counts["accept"] > 0:
+            iv_display_html += f'<span style="color:var(--accent-green)">✓{iv_counts["accept"]}</span>'
+        if iv_counts["minor"] > 0:
+            iv_display_html += f'<span style="color:var(--accent-green);opacity:0.7">~{iv_counts["minor"]}</span>'
+        if iv_counts["major"] > 0:
+            iv_display_html += f'<span style="color:var(--accent-yellow)">!{iv_counts["major"]}</span>'
+        if iv_counts["reject"] > 0:
+            iv_display_html += f'<span style="color:var(--accent-red)">✗{iv_counts["reject"]}</span>'
+        iv_display_html += '</span>'
+    else:
+        iv_display_html = '<span style="color:var(--text-muted);font-size:0.9rem">无</span>'
 
     # Compute final verdict distribution
     fv_counts = {"accept": 0, "minor": 0, "major": 0, "reject": 0, "unknown": 0}
@@ -780,12 +865,12 @@ def generate_html(paper_title, date_str):
 
         fv_badge = ""
         if r.get("final_verdict"):
-            fv = r["final_verdict"]
-            if "Reject" in fv:
+            fv = r["final_verdict"].lower()
+            if "reject" in fv or "拒稿" in fv:
                 fv_cls = "verdict-reject"
-            elif "Major revision" in fv:
+            elif "major" in fv or "大修" in fv:
                 fv_cls = "verdict-major"
-            elif "minor" in fv.lower():
+            elif "minor" in fv or "小修" in fv:
                 fv_cls = "verdict-accept"
             else:
                 fv_cls = "verdict-accept"
@@ -1275,6 +1360,10 @@ def generate_html(paper_title, date_str):
           <span class="stat-value">{valid_scores_count} 位</span>
         </div>
         <div class="stat-card">
+          <span class="stat-label">初审意见分布</span>
+          <span class="stat-value" style="font-size: 1.2rem; line-height: 1.6;">{iv_display_html}</span>
+        </div>
+        <div class="stat-card">
           <span class="stat-label">终审结论</span>
           <span class="stat-value" style="color: {verdict_color};">{verdict_text}</span>
         </div>
@@ -1369,7 +1458,7 @@ def generate_html(paper_title, date_str):
 </body>
 </html>
 """
-    return html_content
+    return html_content, len(compiled_reviews)
 
 def main():
     paper_title = "A Survey of Machine Learning-Enhanced Cache Replacement Policies in Database Systems"
@@ -1387,13 +1476,13 @@ def main():
     import datetime
     date_str = datetime.date.today().strftime("%Y-%m-%d")
     
-    html = generate_html(paper_title, date_str)
-    
+    html, expert_count = generate_html(paper_title, date_str)
+
     output_path = "output/expert_reviews.html"
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(html)
-        
-    print(f"Successfully generated visual review dashboard with 54 experts at: {os.path.abspath(output_path)}")
+
+    print(f"Successfully generated visual review dashboard with {expert_count} experts at: {os.path.abspath(output_path)}")
 
 if __name__ == "__main__":
     main()

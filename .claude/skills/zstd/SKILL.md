@@ -169,6 +169,7 @@ Before drafting individual chapters, establish the paper's identity:
 2. Select a panel of **exactly 8-10 experts** from `${CLAUDE_SKILL_DIR}/experts.md`. The panel **must** include:
    - At least 1 expert from each relevant domain category (e.g. Turing Mentors, AI/ML, NLP/CV, Systems, etc.) that covers the survey topic.
    - **At least 2 experts from the Writing/Publishing category** (e.g. Justin Zobel, Simon Peyton Jones, Ken Church, George Pole) to evaluate formatting, language, structure, and presentation quality.
+   - Other 5-8 experts can be selected based on their relevance to the topic, but ensure diversity in expertise.
    - If no category naturally applies to $topic, skip it — but the Writing/Publishing experts are **mandatory regardless of topic**.
 3. For each selected expert, spawn a subagent to evaluate `output/draft_paper.md` from their specific persona.
    - **Subagent Prompt Template**:
@@ -286,11 +287,17 @@ After revising the paper based on consensus feedback, conduct a final review rou
 5. Update the consensus document `output/review_consensus.md` with a Final Verdict section appended.
 
 ### Phase 6: Final Output & Quality Report
+
+**You MUST generate the final HTML review report. This is not optional.**
+
 1. Generate the final HTML review report by running:
    ```bash
    python3 ${CLAUDE_SKILL_DIR}/scripts/compile_reviews.py
    ```
-   This produces `output/expert_reviews.html` — a self-contained report with all review scores, verdicts, final verdict distribution, and expert commentary.
+   This produces `output/expert_reviews.html` — a self-contained report that **MUST include both initial review results and final verdict results**:
+   - Each expert card shows: initial review score, initial verdict badge, AND final verdict badge side by side
+   - The header stat area shows: initial average score, final verdict conclusion (dynamically computed from `*_final.md` files), AND verdict distribution across both rounds
+   - If any `*_final.md` files exist, the report must reflect them; if none exist yet, the header shows "待专家终审" and the final verdict badge is hidden per card
 2. Notify the user that `output/survey_paper.md` and `output/expert_reviews.html` are complete.
 3. Provide a **Quality Metrics Summary**:
    ```
